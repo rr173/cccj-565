@@ -30,6 +30,18 @@ without PyFilesystem2 abstraction.
 
 pyfatfs supports FAT12/FAT16/FAT32 as well as the VFAT extension (long file names).
 
+Read-only access to exFAT volumes (as used by modern camera cards) is
+supported as well: an exFAT boot sector is detected automatically when
+opening a volume through :class:`pyfatfs.PyFatFS.PyFatFS` or the
+``fat://`` opener, and the volume is served by the read-only
+:class:`pyfatfs.ExFatFS.ExFatFS` implementation.  Directory and file
+names are decoded from the UTF-16 name entries, and regular files are
+read according to their declared length and allocation (contiguous runs
+or FAT cluster chains), streaming data without loading whole files into
+memory.  Corrupt or inconsistent metadata raises a
+:class:`pyfatfs._exceptions.ExFatError` naming the affected object and
+reason; FAT12/16/32 read/write behaviour is unchanged.
+
 Installation
 ------------
 

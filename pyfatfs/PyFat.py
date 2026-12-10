@@ -917,6 +917,14 @@ class PyFat(object):
             self.__seek(0)
             boot_sector = self.__fp.read(512)
 
+        if boot_sector[3:11] == b"EXFAT   ":
+            raise PyFATException(
+                "Given volume is exFAT; the legacy PyFat parser only supports "
+                "FAT12/16/32. Use pyfatfs.PyFatFS.PyFatFS (which "
+                "auto-detects exFAT and provides read-only browsing and "
+                "file access) or pyfatfs.ExFat.ExFatVolume directly.",
+                errno=errno.EINVAL)
+
         self.bpb_header = BootSectorHeader()
         self.bpb_header.parse_header(boot_sector[:36])
 

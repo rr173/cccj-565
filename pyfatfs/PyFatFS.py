@@ -31,6 +31,30 @@ from pyfatfs.EightDotThree import EightDotThree
 class PyFatFS(FS):
     """PyFilesystem2 extension."""
 
+    def __new__(cls, filename=None, encoding: str = FAT_OEM_ENCODING,
+                offset: int = 0, preserve_case: bool = True,
+                read_only: bool = False, utc: bool = False,
+                lazy_load: bool = True):
+        """Transparently route exFAT images to the read-only ExFatFS.
+
+        ``PyFatFS`` historically only understands FAT12/16/32.  When the
+        source carries the exFAT OEM name, constructing ``PyFatFS``
+        returns an :class:`pyfatfs.ExFatFS.ExFatFS` instance instead so
+        that every existing call site (direct construction and the
+        ``fat://`` opener) gains exFAT support without changing FAT
+        behaviour.
+        """
+        if cls is PyFatFS and filename is not None:
+            from pyfatfs.ExFat import detect_exfat
+            if detect_exfat(filename, offset=int(offset)):
+                from pyfatfs.ExFatFS import ExFatFS
+                return ExFatFS(filename=filename, encoding=encoding,
+                               offset=int(offset),
+                               preserve_case=preserve_case,
+                               read_only=read_only, utc=utc,
+                               lazy_load=lazy_load)
+        return super().__new__(cls)
+
     def __init__(self, filename: str, encoding: str = FAT_OEM_ENCODING,
                  offset: int = 0, preserve_case: bool = True,
                  read_only: bool = False, utc: bool = False,
@@ -491,6 +515,21 @@ class PyFatFS(FS):
 
 class PyFatBytesIOFS(PyFatFS):
     """Provide PyFatFS functionality for BytesIO or IOBase streams."""
+
+    def __new__(cls, fp: Union[IOBase, BytesIO],
+                encoding: str = FAT_OEM_ENCODING,
+                offset: int = 0, preserve_case: bool = True,
+                utc: bool = False, lazy_load: bool = True):
+        """Route exFAT file-like sources to :class:`ExFatFS`."""
+        if cls is PyFatBytesIOFS and fp is not None:
+            from pyfatfs.ExFat import detect_exfat
+            if detect_exfat(fp, offset=int(offset)):
+                from pyfatfs.ExFatFS import ExFatFS
+                return ExFatFS(fp=fp, encoding=encoding,
+                               offset=int(offset),
+                               preserve_case=preserve_case, utc=utc,
+                               lazy_load=lazy_load)
+        return super().__new__(cls)
 
     def __init__(self, fp: Union[IOBase, BytesIO],
                  encoding: str = FAT_OEM_ENCODING,

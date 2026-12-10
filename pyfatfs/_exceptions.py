@@ -20,6 +20,26 @@ class NotAnLFNEntryException(PyFATException):
     """Indicates that given dir entry cannot be interpreted as LFN entry."""
 
 
+class ExFatError(PyFATException):
+    """An exFAT volume or one of its objects cannot be read safely.
+
+    The message always identifies the affected object (volume, directory,
+    entry or file path) and the reason why the metadata cannot be
+    reconciled with the on-disk data.
+    """
+
+    def __init__(self, msg: str, errno=None, obj: str = None):
+        """Construct an exFAT-specific error.
+
+        :param msg: Exception message describing what happened
+        :param errno: Error number, mostly based on POSIX errno
+        :param obj: Identifier of the object that could not be read
+                    (e.g. a path or directory cluster)
+        """
+        super().__init__(msg, errno=errno)
+        self.obj = obj
+
+
 class BrokenLFNEntryException(PyFATException):
     """Indicates that given LFN entry is invalid."""
 

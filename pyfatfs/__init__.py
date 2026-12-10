@@ -7,14 +7,21 @@ compatibility.
 pyfatfs allows interaction with FAT12/16/32 filesystems, either via
 :doc:`PyFilesystem2 <pyfilesystem2:index>` for file-level abstraction
 or direct interaction with the filesystem for low-level access.
+
+Read-only exFAT volumes are detected automatically by
+:class:`pyfatfs.PyFatFS.PyFatFS` and served through
+:class:`pyfatfs.ExFatFS.ExFatFS`.
 """
 
 #: Specifies default ("OEM") encoding
-from pyfatfs._exceptions import PyFATException
+from pyfatfs._exceptions import PyFATException, ExFatError
 
 FAT_OEM_ENCODING = 'ibm437'
 #: Specifies the long file name encoding, which is always UTF-16 (LE)
 FAT_LFN_ENCODING = 'utf-16-le'
+
+__all__ = ["PyFATException", "ExFatError", "FAT_OEM_ENCODING",
+           "FAT_LFN_ENCODING"]
 
 
 def _init_check(func):
