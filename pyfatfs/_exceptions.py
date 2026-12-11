@@ -44,6 +44,20 @@ class BrokenLFNEntryException(PyFATException):
     """Indicates that given LFN entry is invalid."""
 
 
+class TransactionError(PyFATException):
+    """Generic error for the multi-file transaction machinery."""
+
+
+class TransactionConflictError(TransactionError):
+    """Optimistic concurrency conflict preventing a transaction commit.
+
+    The volume has moved on since the transaction was opened: another
+    committed update touched one of the same paths. The caller must re-open
+    a transaction and re-apply its changes; the already committed content
+    is never silently overwritten.
+    """
+
+
 class NotAFatEntryException(NotADirectoryError):
     """Custom handling for FAT `NotADirectoryError`'s."""
 

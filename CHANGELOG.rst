@@ -9,6 +9,10 @@ and this project adheres to `Semantic Versioning <https://semver.org/spec/v2.0.0
 Unreleased_
 -----------
 
+Added
+~~~~~
+* (Transaction) Recoverable, atomic multi-file updates through ``PyFatFS.transaction()``. A group of file modifications is staged on an isolated snapshot and either commits as one visible state or leaves the volume entirely untouched. Crash recovery runs automatically on open, readers only ever observe a complete pre- or post-update state, and optimistic concurrency lets disjoint-path updates coexist while conflicting paths raise ``TransactionConflictError`` instead of overwriting committed data. Supported on FAT12, FAT16 and FAT32.
+
 1.1.0_ - 2024-03-03
 -------------------
 

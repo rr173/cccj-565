@@ -30,6 +30,9 @@ class FatIO(io.RawIOBase):
         self.fs = fs
         self.name = str(path)
         self._lock = threading.Lock()
+        #: When set, a shared read lock borrowed from ``openbin`` that must
+        #: be released when this stream is closed.
+        self._borrowed_read_lock = None
 
         self.dir_entry = self.fs.root_dir.get_entry(path)
         if self.dir_entry.is_directory() or self.dir_entry.is_special():
@@ -117,6 +120,10 @@ class FatIO(io.RawIOBase):
         self.seek(0)
         if self.mode.writing:
             self.fs.flush_fat()
+        borrowed = self._borrowed_read_lock
+        self._borrowed_read_lock = None
+        if borrowed is not None:
+            borrowed.release_read()
         super().close()
 
     def readable(self) -> bool:
@@ -177,6 +184,13 @@ class FatIO(io.RawIOBase):
     def write(self, __b: Union[bytes, bytearray]) -> Optional[int]:
         """Write given bytes to file."""
         with self._lock:
+            rw_lock = getattr(self.fs, "rw_lock", None)
+            if rw_lock is not None:
+                rw_lock.acquire_write()
+                try:
+                    return self.__write(__b)
+                finally:
+                    rw_lock.release_write()
             return self.__write(__b)
 
     def __write(self, __b: Union[bytes, bytearray]) -> Optional[int]:
@@ -218,32 +232,43 @@ class FatIO(io.RawIOBase):
         :returns: `int`: Truncated size
         """
         with self._lock:
-            cur_pos = self.tell()
-            size = size if size is not None else cur_pos
-            if size > self.dir_entry.MAX_FILE_SIZE:
-                raise PyFATException(f"Unable to truncate file to {size} "
-                                     f"bytes as it would exceed FAT file "
-                                     f"size limitations.",
-                                     errno=errno.E2BIG)
+            rw_lock = getattr(self.fs, "rw_lock", None)
+            if rw_lock is not None:
+                rw_lock.acquire_write()
+                try:
+                    return self.__truncate(size)
+                finally:
+                    rw_lock.release_write()
+            return self.__truncate(size)
 
-            if size > self.dir_entry.filesize:
-                self.seek(0, 2)
-                self.__write(b'\0' * (size - self.dir_entry.filesize))
-                self.seek(cur_pos)
-            elif size < self.dir_entry.filesize:
-                # Always keep at least one cluster allocated
-                num_clusters = max(1, self.fs.calc_num_clusters(size))
-                i = 0
-                for c in self.fs.get_cluster_chain(
-                        self.dir_entry.get_cluster()):
-                    i += 1
-                    if i <= num_clusters:
-                        continue
-                    self.fs.free_cluster_chain(c)
-                    self.fs.flush_fat()
-                    break
+    def __truncate(self, size: Optional[int] = 0) -> int:
+        """Truncate while assuming the caller already holds the write lock."""
+        cur_pos = self.tell()
+        size = size if size is not None else cur_pos
+        if size > self.dir_entry.MAX_FILE_SIZE:
+            raise PyFATException(f"Unable to truncate file to {size} "
+                                 f"bytes as it would exceed FAT file "
+                                 f"size limitations.",
+                                 errno=errno.E2BIG)
 
-            # Update file size
-            self.dir_entry.filesize = size
-            self.fs.update_directory_entry(self.dir_entry.get_parent_dir())
-            return size
+        if size > self.dir_entry.filesize:
+            self.seek(0, 2)
+            self.__write(b'\0' * (size - self.dir_entry.filesize))
+            self.seek(cur_pos)
+        elif size < self.dir_entry.filesize:
+            # Always keep at least one cluster allocated
+            num_clusters = max(1, self.fs.calc_num_clusters(size))
+            i = 0
+            for c in self.fs.get_cluster_chain(
+                    self.dir_entry.get_cluster()):
+                i += 1
+                if i <= num_clusters:
+                    continue
+                self.fs.free_cluster_chain(c)
+                self.fs.flush_fat()
+                break
+
+        # Update file size
+        self.dir_entry.filesize = size
+        self.fs.update_directory_entry(self.dir_entry.get_parent_dir())
+        return size

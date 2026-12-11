@@ -28,6 +28,44 @@ from pyfatfs.FatIO import FatIO
 from pyfatfs.EightDotThree import EightDotThree
 
 
+def _shared_read(func):
+    """Take the engine's shared read lock for the duration of a read API.
+
+    Transaction commits hold the matching exclusive write lock while they
+    publish a new volume state, so a reader can never observe a partially
+    applied multi-file update.  Acquisition is a no-op on read-only engines
+    that predate the locking machinery and is re-entrant for writers.
+    """
+    def _wrapper(self, *args, **kwargs):
+        rw_lock = getattr(self.fs, "rw_lock", None)
+        if rw_lock is None:
+            return func(self, *args, **kwargs)
+        with rw_lock.read_lock():
+            return func(self, *args, **kwargs)
+    _wrapper.__name__ = getattr(func, "__name__", "_shared_read")
+    _wrapper.__doc__ = func.__doc__
+    return _wrapper
+
+
+def _exclusive_write(func):
+    """Take the engine's exclusive write lock for a direct modification.
+
+    Keeps the legacy non-transactional write APIs from interleaving with a
+    transaction commit or with each other.  The lock is re-entrant, so write
+    helpers that call further locked methods from the same thread work
+    unchanged.
+    """
+    def _wrapper(self, *args, **kwargs):
+        rw_lock = getattr(self.fs, "rw_lock", None)
+        if rw_lock is None:
+            return func(self, *args, **kwargs)
+        with rw_lock.write_lock():
+            return func(self, *args, **kwargs)
+    _wrapper.__name__ = getattr(func, "__name__", "_exclusive_write")
+    _wrapper.__doc__ = func.__doc__
+    return _wrapper
+
+
 class PyFatFS(FS):
     """PyFilesystem2 extension."""
 
@@ -99,6 +137,29 @@ class PyFatFS(FS):
 
         super(PyFatFS, self).close()
 
+    def transaction(self):
+        """Open an atomic, recoverable multi-file update.
+
+        The returned :class:`pyfatfs.Transaction.Transaction` wraps a private
+        snapshot of the whole volume.  All changes staged through it are
+        invisible to other readers until ``commit()`` succeeds, at which
+        point reopening the volume (even after a crash or truncated write)
+        yields the complete new state.  Leaving the transaction without
+        committing discards every staged change.
+
+        Optimistic concurrency control guarantees that two transactions
+        started against the same old state both succeed when they modify
+        disjoint paths, while a change to a path another transaction has
+        committed in the meantime raises
+        :class:`pyfatfs.TransactionConflictError` instead of overwriting the
+        committed content.
+
+        :returns: :class:`pyfatfs.Transaction.Transaction`
+        """
+        from pyfatfs.Transaction import Transaction
+        return Transaction(self)
+
+    @_shared_read
     def exists(self, path: str):
         """Verify if given path exists on filesystem.
 
@@ -114,6 +175,7 @@ class PyFatFS(FS):
 
         return True
 
+    @_shared_read
     def getinfo(self, path: str, namespaces=None):
         """Generate PyFilesystem2's `Info` struct.
 
@@ -156,6 +218,7 @@ class PyFatFS(FS):
                 "unicode_paths": self.fs.encoding.lower().startswith('utf'),
                 "supports_rename": True}
 
+    @_shared_read
     def getsize(self, path: str):
         """Get size of file in bytes.
 
@@ -170,6 +233,7 @@ class PyFatFS(FS):
             raise e
         return entry.filesize
 
+    @_shared_read
     def gettype(self, path: str):
         """Get type of file as `ResourceType`.
 
@@ -182,6 +246,7 @@ class PyFatFS(FS):
 
         return ResourceType.file
 
+    @_shared_read
     def listdir(self, path: str):
         """List contents of given directory entry.
 
@@ -196,6 +261,7 @@ class PyFatFS(FS):
             raise e
         return [str(e) for e in dirs+files]
 
+    @_exclusive_write
     def create(self, path: str, wipe: bool = False) -> bool:
         """Create a new file.
 
@@ -255,6 +321,7 @@ class PyFatFS(FS):
         self.fs.flush_fat()
         return True
 
+    @_exclusive_write
     def makedir(self, path: str, permissions: Permissions = None,
                 recreate: bool = False):
         """Create directory on filesystem.
@@ -336,6 +403,7 @@ class PyFatFS(FS):
 
         return SubFS(self, path)
 
+    @_exclusive_write
     def removedir(self, path: str):
         """Remove empty directories from the filesystem.
 
@@ -360,6 +428,7 @@ class PyFatFS(FS):
 
         self._remove(base, dir_entry)
 
+    @_exclusive_write
     def removetree(self, dir_path: str):
         """Recursively remove the contents of a directory.
 
@@ -383,6 +452,7 @@ class PyFatFS(FS):
         except RemoveRootError:
             pass
 
+    @_exclusive_write
     def remove(self, path: str):
         """Remove a file from the filesystem.
 
@@ -438,27 +508,43 @@ class PyFatFS(FS):
         """
         path = self.validatepath(path)
         mode = Mode(mode + 'b')
-        if mode.create:
-            if mode.exclusive:
-                try:
-                    self.getinfo(path)
-                except ResourceNotFound:
-                    pass
-                else:
-                    raise FileExists(path)
-            self.create(path)
-        if "t" in mode:
-            raise ValueError('Text-mode not allowed in openbin')
-
-        try:
-            info = self.getinfo(path)
-        except ResourceNotFound:
-            raise ResourceNotFound(path)
+        rw_lock = getattr(self.fs, "rw_lock", None)
+        if mode.reading and not mode.writing and rw_lock is not None:
+            rw_lock.acquire_read()
+            acquired = True
         else:
-            if info.is_dir:
-                raise FileExpected(path)
+            acquired = False
+        try:
+            if mode.create:
+                if mode.exclusive:
+                    try:
+                        self.getinfo(path)
+                    except ResourceNotFound:
+                        pass
+                    else:
+                        raise FileExists(path)
+                self.create(path)
+            if "t" in mode:
+                raise ValueError('Text-mode not allowed in openbin')
 
-        return FatIO(self.fs, path, mode)
+            try:
+                info = self.getinfo(path)
+            except ResourceNotFound:
+                raise ResourceNotFound(path)
+            else:
+                if info.is_dir:
+                    raise FileExpected(path)
+
+            stream = FatIO(self.fs, path, mode)
+            if acquired:
+                # The stream keeps reading after this method returns; let
+                # FatIO own and release the shared read lock on close.
+                stream._borrowed_read_lock = rw_lock
+                acquired = False
+            return stream
+        finally:
+            if acquired and rw_lock is not None:
+                rw_lock.release_read()
 
     def _get_dir_entry(self, path: str) -> FATDirectoryEntry:
         """Get a filesystem object for a path.
@@ -476,6 +562,7 @@ class PyFatFS(FS):
 
         return dir_entry
 
+    @_shared_read
     def opendir(self, path: str, factory=None) -> SubFS:
         """Get a filesystem object for a sub-directory.
 
@@ -490,11 +577,11 @@ class PyFatFS(FS):
 
         return factory(self, path)
 
+    @_exclusive_write
     def setinfo(self, path: str, info):
         """Set file meta information such as timestamps."""
         details = info.get('details', {})
         dentry = self._get_dir_entry(path)
-
         ctime = details.get("created")
         mtime = details.get("modified")
         atime = details.get("accessed")

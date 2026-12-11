@@ -125,6 +125,12 @@ class PyFat(object):
         self.is_read_only = True
         self.lazy_load = lazy_load
         self.__lock = threading.Lock()
+        # Readers/writer coordination for atomic multi-file transactions.
+        # Readers take shared access; a transaction commit takes exclusive
+        # access while publishing, so readers never observe a half-applied
+        # update within the same process.
+        from pyfatfs._locking import ReadWriteLock
+        self.rw_lock = ReadWriteLock()
 
     def __set_fp(self, fp: Union[IOBase, BytesIO]):
         if self.__fp is not None:
@@ -149,9 +155,10 @@ class PyFat(object):
         """
         sz = self.bytes_per_cluster
         cluster_address = self.get_data_cluster_address(cluster)
-        with self.__lock:
-            self.__seek(cluster_address)
-            return self.__fp.read(sz)
+        with self.rw_lock.read_lock():
+            with self.__lock:
+                self.__seek(cluster_address)
+                return self.__fp.read(sz)
 
     def __get_clean_shutdown_bitmask(self):
         """Get clean shutdown bitmask for current FS.
@@ -244,6 +251,12 @@ class PyFat(object):
 
         # Parse root directory
         self.parse_root_dir()
+
+        # Replay or discard any unfinished atomic multi-file transaction.
+        # Imported lazily to avoid a circular import at module load time.
+        if not self.is_read_only:
+            from pyfatfs.Transaction import recover_on_open
+            recover_on_open(self)
 
     def open(self, filename: Union[str, PathLike], read_only: bool = False):
         """Open filesystem for usage with PyFat.
@@ -839,17 +852,22 @@ class PyFat(object):
     @_init_check
     def close(self):
         """Close session and free up all handles."""
-        if not self.is_read_only:
+        fp = self.__fp
+        if not self.is_read_only and not fp.closed:
             self._mark_clean()
 
-        self.__fp.close()
+        if not fp.closed:
+            fp.close()
         self.initialized = False
 
     def __del__(self):
         """Try to close open handles."""
         try:
             self.close()
-        except PyFATException:
+        except (PyFATException, OSError, ValueError):
+            # The backing stream may already be gone (interpreter shutdown,
+            # garbage collection order or a crash during a write); there is
+            # nothing useful to do from a destructor in that case.
             pass
 
     def __determine_fat_type(self) -> Union["PyFat.FAT_TYPE_FAT12",
