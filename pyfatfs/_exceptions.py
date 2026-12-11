@@ -58,6 +58,15 @@ class TransactionConflictError(TransactionError):
     """
 
 
+class DefragmentationError(PyFATException):
+    """A single-file defragmentation cannot be completed safely.
+
+    The most common cause is ``errno.ENOSPC`` when no free run large enough
+    for the file's clusters exists.  The volume is left in its original,
+    usable state when the error is raised before publication.
+    """
+
+
 class NotAFatEntryException(NotADirectoryError):
     """Custom handling for FAT `NotADirectoryError`'s."""
 

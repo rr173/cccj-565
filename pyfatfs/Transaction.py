@@ -74,6 +74,8 @@ ANCHOR_STATE_CLEAR = 0
 ANCHOR_STATE_COMMITTED = 1
 #: Anchor state: no journal pending; superblock stays linked for OCC history.
 ANCHOR_STATE_CLEAN = 2
+#: Anchor state: the referenced metadata chain is a committed defragment plan.
+ANCHOR_STATE_DEFRAG = 3
 
 #: Magic at the start of every metadata cluster, ASCII "PXJM".
 META_MAGIC = b"PXJM"
@@ -84,6 +86,8 @@ META_HEADER_SIZE = struct.calcsize(META_HEADER_LAYOUT)
 META_TYPE_JOURNAL = 1
 #: Metadata cluster type: superblock cluster.
 META_TYPE_SUPERBLOCK = 2
+#: Metadata cluster type: defragmentation plan cluster.
+META_TYPE_DEFRAG_PLAN = 3
 #: End-of-chain marker for the explicit next-cluster pointer in the header.
 META_NEXT_NONE = 0
 
@@ -221,6 +225,17 @@ def _write_anchor(pf, anchor: Anchor) -> None:
         pf._PyFat__fp.write(bytes(sector))
         _fsync(pf)
 
+        # Keep the FAT32 backup boot sector identical.  The anchor lives in
+        # boot-code space, but a copied backup avoids ordinary FAT tools
+        # reporting a primary/backup boot-sector mismatch.  The primary sector
+        # remains the only recovery pointer.
+        if pf.fat_type == getattr(pf, "FAT_TYPE_FAT32", 32) and \
+                "BPB_BkBootSec" in pf.bpb_header:
+            backup_address = pf.bpb_header["BPB_BkBootSec"] * sector_size
+            pf._PyFat__seek(backup_address)
+            pf._PyFat__fp.write(bytes(sector))
+            _fsync(pf)
+
 
 def _clear_anchor_bytes(pf) -> None:
     """Erase the anchor magic, leaving the surrounding boot code intact."""
@@ -230,6 +245,14 @@ def _clear_anchor_bytes(pf) -> None:
         pf._PyFat__seek(0)
         pf._PyFat__fp.write(bytes(sector))
         _fsync(pf)
+
+        if pf.fat_type == getattr(pf, "FAT_TYPE_FAT32", 32) and \
+                "BPB_BkBootSec" in pf.bpb_header:
+            backup_address = pf.bpb_header["BPB_BkBootSec"] * \
+                pf.bpb_header["BPB_BytsPerSec"]
+            pf._PyFat__seek(backup_address + ANCHOR_OFFSET)
+            pf._PyFat__fp.write(b"\0\0\0\0")
+            _fsync(pf)
 
 
 def _fsync(pf) -> None:
@@ -373,6 +396,17 @@ def _reclaim_orphan_metadata(pf, linked) -> None:
     for first in linked:
         if first:
             reachable.update(_iter_chain_clusters(pf, first))
+
+    # Defrag plans written but never linked by a valid anchor also reserve a
+    # contiguous data run.  Release those reservations before the generic
+    # PXJM metadata sweep frees the plan clusters themselves.
+    try:
+        from pyfatfs.Defragment import reclaim_orphan_defrag_reservations
+        reclaim_orphan_defrag_reservations(pf, reachable)
+    except Exception:
+        # Orphan cleanup must not prevent ordinary metadata recovery; the
+        # volume remains valid and a later defrag can still make progress.
+        pass
 
     orphans = []
     for cluster in range(min_clus, max_clus + 1):
@@ -677,6 +711,12 @@ def _open_scratch(pf):
 def _recover_locked(pf) -> None:
     """Recovery logic, run while holding the global commit lock."""
     anchor = Anchor.parse(_read_boot_sector(pf))
+    if anchor is not None and \
+            anchor.state == ANCHOR_STATE_DEFRAG and anchor.journal_cluster:
+        from pyfatfs.Defragment import recover_defrag_anchor
+        recover_defrag_anchor(pf, anchor)
+        return
+
     if anchor is None or not anchor.is_active():
         # No transaction metadata linked.  Nothing can be partially visible
         # through a journal, but reclaim any orphaned metadata left behind by
@@ -860,14 +900,15 @@ class Transaction:
     def _begin(self) -> None:
         with _COMMIT_LOCK:
             anchor = Anchor.parse(_read_boot_sector(self._pf))
-            if anchor is not None and anchor.state == \
-                    ANCHOR_STATE_COMMITTED and anchor.journal_cluster:
-                # A committed journal must have been replayed at open; refuse
-                # rather than stacking work on an unrecovered volume.
-                raise TransactionError("Volume has an unreplayed "
-                                       "transaction journal; reopen the "
-                                       "volume to run recovery first.",
-                                       errno=errno.EBUSY)
+            if anchor is not None and anchor.state in (
+                    ANCHOR_STATE_COMMITTED, ANCHOR_STATE_DEFRAG) and \
+                    anchor.journal_cluster:
+                # A committed journal/plan must have been replayed at open;
+                # refuse rather than stacking work on an unrecovered volume.
+                raise TransactionError(
+                    "Volume has an unreplayed transaction journal or "
+                    "defragmentation plan; reopen the volume to run "
+                    "recovery first.", errno=errno.EBUSY)
             self._superblock = load_superblock(self._pf)
             self._base_generation = self._superblock.generation
             self._base_image = _snapshot_stream(self._pf)

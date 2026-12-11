@@ -120,6 +120,10 @@ class PyFat(object):
         self.first_free_cluster = 0
         self.fat_type = self.FAT_TYPE_UNKNOWN
         self.fat = {}
+        # Monotonic marker for in-memory FAT allocation changes.  Long-lived
+        # FatIO streams use it to discard a cached cluster cursor after an
+        # online relocation (for example defragmentation).
+        self.cluster_layout_version = 0
         self.initialized = False
         self.encoding = encoding
         self.is_read_only = True
@@ -445,6 +449,21 @@ class PyFat(object):
             self.fat = tmp_fat
 
     @_init_check
+    def defragment_file(self, path: str):
+        """Defragment one regular file using the low-level FAT engine.
+
+        Higher-level :class:`pyfatfs.PyFatFS.PyFatFS` instances expose the same
+        operation as :meth:`PyFatFS.defragment_file`.
+        """
+        from pyfatfs.Defragment import defragment_file
+        return defragment_file(self, path)
+
+    @_init_check
+    def defragment(self, path: str):
+        """Alias for :meth:`defragment_file`."""
+        return self.defragment_file(path)
+
+    @_init_check
     @_readonly_check
     def write_data_to_cluster(self, data: bytes,
                               cluster: int,
@@ -511,6 +530,7 @@ class PyFat(object):
             for i in range(self.bpb_header["BPB_NumFATs"]):
                 self.__seek(first_fat_bytes + (i * fat_size))
                 self.__fp.write(binary_fat)
+            self.cluster_layout_version += 1
 
     def calc_num_clusters(self, size: int = 0) -> int:
         """Calculate the number of required clusters.

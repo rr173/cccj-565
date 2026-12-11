@@ -159,6 +159,35 @@ class PyFatFS(FS):
         from pyfatfs.Transaction import Transaction
         return Transaction(self)
 
+    def defragment_file(self, path: str):
+        """Relocate one regular file into a contiguous run of FAT clusters.
+
+        The file's length, path, attributes and bytes are preserved.  When a
+        sufficiently large free run exists, the directory entry is switched
+        atomically (from the observer's point of view after crash recovery) to
+        the new run and the file's old clusters are returned to the free pool.
+
+        :param path: Absolute path of the regular file to compact.
+        :returns: A dictionary describing the relocation (or the unchanged
+                  allocation when the file was already contiguous).
+        :raises PyFATException: with ``errno.ENOSPC`` when no contiguous free
+                  run large enough exists.  The volume remains usable.
+        """
+        from pyfatfs.Defragment import defragment_file
+        return defragment_file(self, path)
+
+    def defragment(self, path: str):
+        """Alias for :meth:`defragment_file`."""
+        return self.defragment_file(path)
+
+    def defrag_file(self, path: str):
+        """Alias for :meth:`defragment_file`."""
+        return self.defragment_file(path)
+
+    def defrag(self, path: str):
+        """Short alias for :meth:`defragment_file`."""
+        return self.defragment_file(path)
+
     @_shared_read
     def exists(self, path: str):
         """Verify if given path exists on filesystem.
@@ -509,6 +538,11 @@ class PyFatFS(FS):
         path = self.validatepath(path)
         mode = Mode(mode + 'b')
         rw_lock = getattr(self.fs, "rw_lock", None)
+        # Only protect construction/path resolution here.  A long-lived stream
+        # must not hold a shared lease for its entire lifetime: an idle read
+        # handle has to remain usable while another thread/operation commits
+        # or relocates the volume.  Individual FatIO reads take the shared lock
+        # for the duration of a logical read.
         if mode.reading and not mode.writing and rw_lock is not None:
             rw_lock.acquire_read()
             acquired = True
@@ -535,13 +569,7 @@ class PyFatFS(FS):
                 if info.is_dir:
                     raise FileExpected(path)
 
-            stream = FatIO(self.fs, path, mode)
-            if acquired:
-                # The stream keeps reading after this method returns; let
-                # FatIO own and release the shared read lock on close.
-                stream._borrowed_read_lock = rw_lock
-                acquired = False
-            return stream
+            return FatIO(self.fs, path, mode)
         finally:
             if acquired and rw_lock is not None:
                 rw_lock.release_read()
