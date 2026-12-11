@@ -16,6 +16,18 @@ Read-only exFAT volumes are detected automatically by
 #: Specifies default ("OEM") encoding
 from pyfatfs._exceptions import PyFATException, ExFatError, TransactionError, \
     TransactionConflictError, DefragmentationError
+from pyfatfs.checkpoint import (
+    CheckpointManager,
+    Checkpoint,
+    CheckpointView,
+    CheckpointFile,
+    CheckpointInfo,
+    CheckpointError,
+    CheckpointExistsError,
+    CheckpointNotFoundError,
+    CheckpointBusyError,
+    CheckpointFormatError,
+)
 
 FAT_OEM_ENCODING = 'ibm437'
 #: Specifies the long file name encoding, which is always UTF-16 (LE)
@@ -24,7 +36,11 @@ FAT_LFN_ENCODING = 'utf-16-le'
 __all__ = ["PyFATException", "ExFatError", "TransactionError",
            "TransactionConflictError", "DefragmentationError",
            "FAT_OEM_ENCODING",
-           "FAT_LFN_ENCODING"]
+           "FAT_LFN_ENCODING",
+           "CheckpointManager", "Checkpoint", "CheckpointView",
+           "CheckpointFile", "CheckpointInfo", "CheckpointError",
+           "CheckpointExistsError", "CheckpointNotFoundError",
+           "CheckpointBusyError", "CheckpointFormatError"]
 
 
 def _init_check(func):

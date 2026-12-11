@@ -79,8 +79,11 @@ ANCHOR_STATE_DEFRAG = 3
 
 #: Magic at the start of every metadata cluster, ASCII "PXJM".
 META_MAGIC = b"PXJM"
-#: Metadata cluster header layout: magic, type, next cluster, payload length.
-META_HEADER_LAYOUT = "<4sBHL"
+#: Metadata cluster header layout: magic, type, explicit next cluster,
+#: payload length.  Both cluster numbers and lengths are 32-bit: a 128 MiB
+#: FAT32 volume formatted with 512-byte clusters has data cluster numbers
+#: above 65535, so the next-cluster field must not be a 16-bit H.
+META_HEADER_LAYOUT = "<4sBLL"
 META_HEADER_SIZE = struct.calcsize(META_HEADER_LAYOUT)
 #: Metadata cluster type: journal cluster.
 META_TYPE_JOURNAL = 1
